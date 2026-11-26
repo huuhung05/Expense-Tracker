@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Theo dõi thu chi và ngân sách tháng của bạn.">
+  <title>Expense Tracker</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main id="auth-screen" class="auth-screen">
+    <div class="auth-banner">
+      <a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true"></span>Expense Tracker</a>
+      <div class="auth-banner-copy">
+        <h1>Theo dõi thu chi</h1>
+        <p>Xem số tiền còn lại trong ngân sách từng tháng.</p>
+      </div>
+      <div class="ledger-art" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+    </div>
+    <div class="auth-body">
+      <div class="auth-panel">
+        <h2 id="auth-title" tabindex="-1">Đăng nhập</h2>
+        <div class="auth-switch" aria-label="Tài khoản">
+          <button type="button" id="show-login" aria-controls="login-form" aria-pressed="true">Đăng nhập</button>
+          <button type="button" id="show-register" aria-controls="register-form" aria-pressed="false">Đăng ký</button>
+        </div>
+        <p id="auth-notice" class="notice" role="status" hidden></p>
+        <form id="login-form" class="form" method="post" novalidate>
+          <label>Email <input name="email" type="email" autocomplete="username" required></label>
+          <label>Mật khẩu <input name="password" type="password" autocomplete="current-password" required></label>
+          <ul class="form-errors" data-form-errors role="alert" hidden></ul>
+          <button type="submit" class="button primary">Đăng nhập</button>
+        </form>
+        <form id="register-form" class="form" method="post" novalidate hidden>
+          <label>Họ và tên <input name="fullName" autocomplete="name" maxlength="100" required></label>
+          <label>Email <input name="email" type="email" autocomplete="username" maxlength="100" required></label>
+          <label>Mật khẩu <input name="password" type="password" autocomplete="new-password" minlength="6" maxlength="100" required></label>
+          <small class="field-hint">Mật khẩu cần ít nhất 6 ký tự.</small>
+          <ul class="form-errors" data-form-errors role="alert" hidden></ul>
+          <button type="submit" class="button primary">Tạo tài khoản</button>
+        </form>
+      </div>
+    </div>
+  </main>
+
+  <div id="workspace" class="workspace" hidden>
+    <aside class="sidebar">
+      <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true"></span>Expense Tracker</a>
+      <nav class="sidebar-nav" aria-label="Điều hướng chính">
+        <a href="#overview" aria-current="location"><span aria-hidden="true">◫</span>Tổng quan</a>
+        <a href="#budgets"><span aria-hidden="true">◎</span>Ngân sách</a>
+        <a href="#categories"><span aria-hidden="true">▤</span>Danh mục</a>
+        <a href="#transactions"><span aria-hidden="true">⇄</span>Giao dịch</a>
+      </nav>
+      <div class="account">
+        <span class="avatar" id="account-initial" aria-hidden="true"></span>
+        <div class="account-name">
+          <strong id="account-name"></strong>
+          <button type="button" id="logout" class="text-button">Đăng xuất</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="dashboard" id="overview" tabindex="-1">
+      <header class="dashboard-header">
+        <div>
+          <h1>Tổng quan</h1>
+        </div>
+        <div class="header-actions">
+          <label class="month-control">Tháng ngân sách
+            <input id="budget-period" type="month" min="2000-01" max="2100-12" placeholder="YYYY-MM" required>
+          </label>
+          <button type="button" class="button primary" id="new-transaction"><span aria-hidden="true">+</span> Thêm giao dịch</button>
+        </div>
+      </header>
+      <p id="dashboard-notice" class="notice" role="status" hidden></p>
+      <p id="period-error" class="section-error" role="alert" hidden></p>
+
+      <dl class="summary" aria-label="Tổng ngân sách tháng đang xem">
+        <div class="metric"><dt>Tổng hạn mức</dt><dd id="summary-limit">—</dd></div>
+        <div class="metric"><dt>Đã chi theo ngân sách</dt><dd id="summary-spent">—</dd></div>
+        <div class="metric metric-accent"><dt>Ngân sách còn lại</dt><dd id="summary-remaining">—</dd></div>
+      </dl>
+
+      <div class="dashboard-grid">
+        <section class="panel" id="budgets" aria-labelledby="budgets-title">
+          <header class="panel-header">
+            <h2 id="budgets-title">Ngân sách tháng</h2>
+            <button type="button" class="button secondary" id="new-budget"><span aria-hidden="true">+</span> Đặt ngân sách</button>
+          </header>
+          <p id="budgets-state" class="section-state" role="status"></p>
+          <ul id="budget-list" class="budget-list" aria-label="Ngân sách theo danh mục"></ul>
+        </section>
+
+        <section class="panel" id="categories" aria-labelledby="categories-title">
+          <header class="panel-header">
+            <h2 id="categories-title">Danh mục</h2>
+            <button type="button" class="button secondary" id="new-category"><span aria-hidden="true">+</span> Thêm danh mục</button>
+          </header>
+          <p id="categories-state" class="section-state" role="status"></p>
+          <ul id="category-list" class="category-list" aria-label="Danh mục thu và chi"></ul>
+        </section>
+
+        <section class="panel transactions" id="transactions" aria-labelledby="transactions-title">
+          <header class="panel-header"><h2 id="transactions-title">Giao dịch đã lưu</h2></header>
+          <p id="transactions-state" class="section-state" role="status"></p>
+          <div id="transaction-table" class="table-scroll" hidden>
+            <table>
+              <thead><tr><th scope="col">Danh mục và ghi chú</th><th scope="col">Loại</th><th scope="col">Ngày</th><th scope="col">Số tiền</th></tr></thead>
+              <tbody id="transaction-list"></tbody>
+            </table>
+          </div>
+          <nav id="transaction-pages" class="pagination" aria-label="Trang giao dịch" hidden>
+            <button type="button" class="button secondary" id="previous-page">Trang trước</button>
+            <span id="page-label"></span>
+            <button type="button" class="button secondary" id="next-page">Trang sau</button>
+          </nav>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="category-dialog" aria-labelledby="category-title">
+    <header class="dialog-header">
+      <h2 id="category-title">Thêm danh mục</h2>
+      <button type="button" class="close-button" data-close aria-label="Đóng">×</button>
+    </header>
+    <form id="category-form" class="form" method="post" novalidate>
+      <label>Tên danh mục <input name="name" maxlength="50" placeholder="Ví dụ Ăn uống" required autofocus></label>
+      <label>Loại danh mục
+        <select name="type" required><option value="EXPENSE">Chi</option><option value="INCOME">Thu</option></select>
+      </label>
+      <ul class="form-errors" data-form-errors role="alert" hidden></ul>
+      <div class="form-actions"><button type="button" class="button secondary" data-close>Hủy</button><button type="submit" class="button primary">Lưu danh mục</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="budget-dialog" aria-labelledby="budget-title">
+    <header class="dialog-header">
+      <h2 id="budget-title">Đặt ngân sách</h2>
+      <button type="button" class="close-button" data-close aria-label="Đóng">×</button>
+    </header>
+    <form id="budget-form" class="form" method="post" novalidate>
+      <label>Danh mục chi <select name="categoryId" required autofocus></select></label>
+      <p id="budget-category-hint" class="field-hint" hidden>Hãy tạo một danh mục chi trước khi đặt ngân sách.</p>
+      <div class="form-row">
+        <label>Tháng ngân sách <input name="period" type="month" min="2000-01" max="2100-12" placeholder="YYYY-MM" required></label>
+        <label>Hạn mức (₫) <input name="amount" inputmode="decimal" placeholder="Ví dụ 2.000.000" maxlength="20" required></label>
+      </div>
+      <ul class="form-errors" data-form-errors role="alert" hidden></ul>
+      <div class="form-actions"><button type="button" class="button secondary" data-close>Hủy</button><button type="submit" class="button primary">Lưu ngân sách</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="transaction-dialog" aria-labelledby="transaction-title">
+    <header class="dialog-header">
+      <h2 id="transaction-title">Thêm giao dịch</h2>
+      <button type="button" class="close-button" data-close aria-label="Đóng">×</button>
+    </header>
+    <form id="transaction-form" class="form" method="post" novalidate>
+      <div class="form-row">
+        <label>Loại giao dịch
+          <select name="type" required autofocus><option value="EXPENSE">Chi</option><option value="INCOME">Thu</option></select>
+        </label>
+        <label>Danh mục <select name="categoryId" required></select></label>
+      </div>
+      <p id="transaction-category-hint" class="field-hint" hidden>Hãy tạo một danh mục phù hợp với loại giao dịch đã chọn.</p>
+      <div class="form-row">
+        <label>Số tiền (₫) <input name="amount" inputmode="decimal" placeholder="Ví dụ 800.000" maxlength="20" required></label>
+        <label>Ngày giao dịch <input name="transactionDate" type="date" required></label>
+      </div>
+      <label>Ghi chú <input name="description" maxlength="255" placeholder="Không bắt buộc"></label>
+      <ul class="form-errors" data-form-errors role="alert" hidden></ul>
+      <div class="form-actions"><button type="button" class="button secondary" data-close>Hủy</button><button type="submit" class="button primary">Lưu giao dịch</button></div>
+    </form>
+  </dialog>
+</body>
+</html>
