@@ -83,8 +83,27 @@
         <div class="metric metric-accent"><dt>Ngân sách còn lại</dt><dd id="summary-remaining">—</dd></div>
       </dl>
 
+      <section class="panel cash-flow" id="cash-flow" aria-labelledby="cash-flow-title">
+        <div>
+          <h2 id="cash-flow-title">Số dư trong tháng</h2>
+          <p id="monthly-balance" class="balance-value">—</p>
+          <p id="cash-flow-state" class="field-hint" role="status" hidden></p>
+        </div>
+        <dl class="cash-chart" aria-label="So sánh thu và chi trong tháng">
+          <div>
+            <dt>Thu</dt><dd id="monthly-income">—</dd>
+            <dd class="cash-track" aria-hidden="true"><span id="income-bar"></span></dd>
+          </div>
+          <div>
+            <dt>Chi</dt><dd id="monthly-expense">—</dd>
+            <dd class="cash-track" aria-hidden="true"><span id="expense-bar"></span></dd>
+          </div>
+        </dl>
+      </section>
+      <p id="budget-announcement" class="visually-hidden" role="status"></p>
+
       <div class="dashboard-grid">
-        <section class="panel" id="budgets" aria-labelledby="budgets-title">
+        <section class="panel" id="budgets" aria-labelledby="budgets-title" tabindex="-1">
           <header class="panel-header">
             <h2 id="budgets-title">Ngân sách tháng</h2>
             <button type="button" class="button secondary" id="new-budget"><span aria-hidden="true">+</span> Đặt ngân sách</button>
@@ -93,7 +112,7 @@
           <ul id="budget-list" class="budget-list" aria-label="Ngân sách theo danh mục"></ul>
         </section>
 
-        <section class="panel" id="categories" aria-labelledby="categories-title">
+        <section class="panel" id="categories" aria-labelledby="categories-title" tabindex="-1">
           <header class="panel-header">
             <h2 id="categories-title">Danh mục</h2>
             <button type="button" class="button secondary" id="new-category"><span aria-hidden="true">+</span> Thêm danh mục</button>
@@ -102,8 +121,22 @@
           <ul id="category-list" class="category-list" aria-label="Danh mục thu và chi"></ul>
         </section>
 
-        <section class="panel transactions" id="transactions" aria-labelledby="transactions-title">
+        <section class="panel transactions" id="transactions" aria-labelledby="transactions-title" tabindex="-1">
           <header class="panel-header"><h2 id="transactions-title">Giao dịch đã lưu</h2></header>
+          <div class="transaction-controls">
+            <label>Loại giao dịch
+              <select id="transaction-filter">
+                <option value="">Tất cả</option><option value="EXPENSE">Chi</option><option value="INCOME">Thu</option>
+              </select>
+            </label>
+            <label>Sắp xếp
+              <select id="transaction-sort">
+                <option value="id-desc">Mới thêm trước</option><option value="id-asc">Cũ thêm trước</option>
+                <option value="transactionDate-desc">Ngày gần nhất</option><option value="amount-desc">Số tiền cao nhất</option>
+              </select>
+            </label>
+            <p id="transaction-count" role="status"></p>
+          </div>
           <p id="transactions-state" class="section-state" role="status"></p>
           <div id="transaction-table" class="table-scroll" hidden>
             <table>
@@ -172,6 +205,7 @@
       </div>
       <label>Ghi chú <input name="description" maxlength="255" placeholder="Không bắt buộc"></label>
       <ul class="form-errors" data-form-errors role="alert" hidden></ul>
+      <p id="transaction-pending" class="save-pending" role="status"></p>
       <div class="form-actions"><button type="button" class="button secondary" data-close>Hủy</button><button type="submit" class="button primary">Lưu giao dịch</button></div>
     </form>
   </dialog>

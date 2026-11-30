@@ -13,13 +13,77 @@ const sessionKey = "expense-tracker-session";
 const currency = new Intl.NumberFormat("vi-VN", { style: "currency", currency: "VND", maximumFractionDigits: 2 });
 const percentage = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 });
 const typeNames = { INCOME: "Thu", EXPENSE: "Chi" };
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const easeOut = "cubic-bezier(.2,.75,.25,1)";
+const motions = new Map();
+const transactionRows = new Map();
+const transactionCounts = new Map();
+const budgetCards = new Map();
 
 let session = null;
 let categories = [];
 let editedBudget = null;
 let budgetLoad = 0;
-let transactionLoad = 0;
+let displayedPeriod = "";
+let transactionRequest;
 let transactionPage = 0;
+let countVersion = 0;
+let savedRow;
+let pendingSavedId;
+let navigationMotion;
+let chartRevealed = false;
+let noticeTimer;
+
+function playMotion(node, frames, duration, options = {}) {
+  motions.get(node)?.cancel();
+  if (reducedMotion.matches) return;
+  const motion = node.animate(frames, { duration, easing: easeOut, ...options });
+  motions.set(node, motion);
+  const cleanup = () => {
+    if (motions.get(node) === motion) motions.delete(node);
+  };
+  motion.finished.then(cleanup, cleanup);
+  return motion;
+}
+
+function enter(node, duration = 220, delay = 0) {
+  return playMotion(node, [
+    { opacity: .55, transform: "translateY(7px)" },
+    { opacity: 1, transform: "translateY(0)" },
+  ], duration, { delay, fill: "backwards" });
+}
+
+const reveals = new IntersectionObserver((entries) => {
+  for (const { target, isIntersecting } of entries) {
+    if (!isIntersecting) continue;
+    reveals.unobserve(target);
+    if (target.id === "cash-flow") {
+      chartRevealed = true;
+      target.querySelectorAll(".cash-track span").forEach((bar, index) => {
+        playMotion(bar, [{ transform: "scaleX(0)" }, { transform: bar.style.transform }],
+          260, { delay: index * 45, fill: "backwards" });
+      });
+    } else {
+      animateSection(target);
+    }
+  }
+}, { threshold: 0 });
+
+const savedRowReveal = new IntersectionObserver((entries) => {
+  if (!entries.some(({ target, isIntersecting }) => target === savedRow && isIntersecting)) return;
+  savedRowReveal.disconnect();
+  playMotion(savedRow, [
+    { opacity: .55, transform: "translateY(-8px)", backgroundColor: "#d7f2e0" },
+    { opacity: 1, transform: "translateY(0)", backgroundColor: "#d7f2e0", offset: .4 },
+    { opacity: 1, transform: "translateY(0)", backgroundColor: "transparent" },
+  ], 520);
+}, { threshold: .15 });
+
+reducedMotion.addEventListener("change", ({ matches }) => {
+  if (!matches) return;
+  for (const motion of motions.values()) motion.cancel();
+  savedRowReveal.disconnect();
+});
 
 function localDate() {
   const today = new Date();
@@ -52,6 +116,10 @@ function setNotice(id, message) {
   const node = byId(id);
   node.textContent = message;
   node.hidden = !message;
+  if (id === "dashboard-notice") {
+    clearTimeout(noticeTimer);
+    if (message) noticeTimer = setTimeout(() => setNotice(id, ""), 4200);
+  }
 }
 
 class ApiError extends Error {
@@ -71,7 +139,7 @@ class ApiError extends Error {
   }
 }
 
-async function request(path, { method = "GET", body, publicRequest = false } = {}) {
+async function request(path, { method = "GET", body, publicRequest = false, signal } = {}) {
   const active = publicRequest ? null : session;
   if (!publicRequest && !active) throw new DOMException("Session ended", "AbortError");
 
@@ -82,7 +150,7 @@ async function request(path, { method = "GET", body, publicRequest = false } = {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal: active?.controller.signal,
+    signal: signal ?? active?.controller.signal,
   });
   if (active && [401, 403].includes(response.status) && active === session) {
     signOut("Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.");
@@ -161,7 +229,7 @@ function formFailure(form, error) {
   showErrors(form, [{ message }]);
 }
 
-function bindForm(form, submit) {
+function bindForm(form, submit, pending) {
   const dialog = form.closest("dialog");
   const controls = [form.querySelector('[type="submit"]'), ...(dialog
     ? dialog.querySelectorAll("[data-close]") : [byId("show-login"), byId("show-register")])];
@@ -180,13 +248,25 @@ function bindForm(form, submit) {
     }
 
     const values = Object.fromEntries(new FormData(form));
+    const submitHadFocus = document.activeElement === controls[0];
     controls.forEach((control) => { control.disabled = true; });
+    if (pending) {
+      pending.textContent = "Đang lưu giao dịch…";
+      controls[0].setAttribute("aria-busy", "true");
+    }
     try {
       await submit(values);
     } catch (error) {
       formFailure(form, error);
     } finally {
       controls.forEach((control) => { control.disabled = false; });
+      if (pending) {
+        controls[0].removeAttribute("aria-busy");
+        pending.textContent = "";
+        if (dialog.open && submitHadFocus && [dialog, document.body].includes(document.activeElement)) {
+          controls[0].focus();
+        }
+      }
     }
   });
 }
@@ -202,28 +282,59 @@ function showAuthMode(register, notice = "") {
   setNotice("auth-notice", notice);
 }
 
-function signIn(account) {
-  session = { ...account, controller: new AbortController() };
+function signIn(account, restore = false) {
+  const active = { ...account, controller: new AbortController() };
+  session = active;
   const name = account.user.fullName || account.user.email;
   byId("account-name").textContent = name;
   byId("account-initial").textContent = name.charAt(0).toLocaleUpperCase("vi");
   budgetPeriod.value = localDate().slice(0, 7);
   authScreen.hidden = true;
+  workspace.classList.add("is-loading-dashboard");
   workspace.hidden = false;
-  byId("overview").focus({ preventScroll: true });
-  loadCategories();
-  loadBudgets();
-  loadTransactions(0);
+  if (!restore) byId("overview").focus({ preventScroll: true });
+  requestAnimationFrame(() => {
+    if (active !== session) return;
+    workspace.querySelectorAll(".metric").forEach((card, index) => enter(card, 240, index * 45));
+    reveals.observe(byId("budgets"));
+  });
+  Promise.allSettled([loadCategories(), loadBudgets(), loadTransactions(0)]).then(() => {
+    if (active !== session) return;
+    workspace.classList.remove("is-loading-dashboard");
+    for (const id of ["categories", "transactions"]) reveals.observe(byId(id));
+    if (["#budgets", "#categories", "#transactions"].includes(location.hash)) {
+      byId(location.hash.slice(1)).scrollIntoView();
+      updateNavigation(true);
+    }
+  });
+  warmTransactionCounts();
 }
 
 function signOut(notice = "") {
   session?.controller.abort();
+  transactionRequest?.abort();
+  countVersion++;
   session = null;
   sessionStorage.removeItem(sessionKey);
   categories = [];
   editedBudget = null;
   document.querySelectorAll("dialog[open]").forEach((dialog) => dialog.close());
   for (const id of ["budget-list", "category-list", "transaction-list"]) byId(id).replaceChildren();
+  budgetCards.clear();
+  transactionRows.clear();
+  transactionCounts.clear();
+  byId("transaction-filter").value = "";
+  byId("transaction-sort").value = "id-desc";
+  byId("transaction-table").hidden = true;
+  byId("transaction-pages").hidden = true;
+  byId("budget-announcement").textContent = "";
+  displayedPeriod = "";
+  chartRevealed = false;
+  reveals.disconnect();
+  savedRowReveal.disconnect();
+  savedRow = null;
+  pendingSavedId = null;
+  for (const motion of motions.values()) motion.cancel();
   setNotice("dashboard-notice", "");
   setNotice("period-error", "");
   workspace.hidden = true;
@@ -236,12 +347,23 @@ function signOut(notice = "") {
   byId("auth-title").focus();
 }
 
-function updateNavigation() {
+function updateNavigation(animate = false) {
   const hash = location.hash || "#overview";
   document.querySelectorAll(".sidebar-nav a").forEach((link) => {
     if (link.hash === hash) link.setAttribute("aria-current", "location");
     else link.removeAttribute("aria-current");
   });
+  const destination = byId(hash.slice(1));
+  if (!animate || workspace.hidden || !destination?.matches(".dashboard, .dashboard-grid > .panel")) return;
+  if (workspace.classList.contains("is-loading-dashboard") && ["categories", "transactions"].includes(destination.id)) return;
+  destination.focus({ preventScroll: true });
+  reveals.unobserve(destination);
+  navigationMotion?.cancel();
+  navigationMotion = animateSection(destination);
+}
+
+function animateSection(section) {
+  return enter(section.firstElementChild);
 }
 
 function fillCategories(form, type, hint, selectedId) {
@@ -279,72 +401,158 @@ async function loadCategories() {
   }
 }
 
-function renderSummary(budgets) {
+function setMoney(node, value, animate = false) {
+  const text = value == null ? "—" : currency.format(value);
+  if (text !== node.textContent) {
+    node.textContent = text;
+    if (animate) enter(node, 240);
+  }
+  node.classList.toggle("negative", value < 0);
+}
+
+function renderSummary(budgets, animate) {
   const fields = { "summary-limit": "limitAmount", "summary-spent": "spentAmount", "summary-remaining": "remainingAmount" };
   for (const [id, field] of Object.entries(fields)) {
-    const cents = budgets?.reduce((sum, budget) => sum + Math.round(budget[field] * 100), 0) ?? 0;
-    const total = cents / 100;
-    byId(id).textContent = budgets ? currency.format(total) : "—";
-    byId(id).classList.toggle("negative", total < 0);
+    const cents = budgets?.reduce((sum, budget) => sum + Math.round(budget[field] * 100), 0);
+    setMoney(byId(id), cents == null ? null : cents / 100, animate);
   }
 }
 
-function budgetCard(budget) {
+function setBar(bar, scale, animate) {
+  const transform = `scaleX(${scale})`;
+  if (bar.style.transform === transform) return;
+  bar.classList.toggle("is-updating", Boolean(animate));
+  if (!animate) motions.get(bar)?.cancel();
+  bar.style.transform = transform;
+}
+
+function renderCashFlow(report, animate) {
+  setMoney(byId("monthly-balance"), report?.netSavings, animate);
+  setMoney(byId("monthly-income"), report?.totalIncome);
+  setMoney(byId("monthly-expense"), report?.totalExpense);
+  const max = Math.max(report?.totalIncome ?? 0, report?.totalExpense ?? 0, 1);
+  setBar(byId("income-bar"), (report?.totalIncome ?? 0) / max, animate);
+  setBar(byId("expense-bar"), (report?.totalExpense ?? 0) / max, animate);
+  if (report && !chartRevealed) reveals.observe(byId("cash-flow"));
+}
+
+function createBudgetCard() {
   const card = element("li", undefined, "budget-card");
-  card.classList.toggle("is-exceeded", budget.exceeded);
   const heading = element("div", undefined, "budget-card-heading");
   const actions = element("div", undefined, "budget-card-actions");
-  const atLimit = Number(budget.remainingAmount) === 0;
-  const state = budget.exceeded ? "Vượt ngân sách" : atLimit ? "Đã dùng hết" : "Trong hạn mức";
-  const variant = budget.exceeded ? "exceeded" : atLimit ? "at-limit" : "within";
+  const title = element("h3");
+  const tag = element("span");
   const edit = element("button", "Sửa", "text-button");
   edit.type = "button";
-  edit.setAttribute("aria-label", `Sửa ngân sách ${budget.categoryName}`);
-  edit.addEventListener("click", () => openBudget(budget));
-  actions.append(element("span", state, `tag ${variant}`), edit);
-  heading.append(element("h3", budget.categoryName), actions);
+  actions.append(tag, edit);
+  heading.append(title, actions);
 
-  const progress = element("progress");
-  progress.max = 100;
-  progress.value = Math.min(100, budget.usagePercentage);
-  progress.setAttribute("aria-label", `Đã dùng ${percentage.format(budget.usagePercentage)}% ngân sách ${budget.categoryName}`);
+  const progress = element("div", undefined, "budget-progress");
+  progress.setAttribute("role", "progressbar");
+  const bar = element("span");
+  progress.append(bar);
   const amounts = element("dl", undefined, "budget-amounts");
-  for (const [label, value] of [["Hạn mức", budget.limitAmount], ["Đã chi", budget.spentAmount], ["Còn lại", budget.remainingAmount]]) {
+  const values = ["Hạn mức", "Đã chi", "Còn lại"].map((label) => {
     const item = element("div");
-    item.append(element("dt", label), element("dd", currency.format(value), value < 0 ? "negative" : undefined));
+    const value = element("dd");
+    item.append(element("dt", label), value);
     amounts.append(item);
-  }
+    return value;
+  });
   card.append(heading, progress, amounts);
-  return card;
+  const view = { card, title, tag, edit, progress, bar, values, budget: null };
+  edit.addEventListener("click", () => openBudget(view.budget));
+  return view;
 }
 
-async function loadBudgets() {
+function renderBudgets(budgets, savedCategory) {
+  const list = byId("budget-list");
+  const nextCards = new Map();
+  let cursor = list.firstElementChild;
+  for (const budget of budgets) {
+    const view = budgetCards.get(budget.id) ?? createBudgetCard();
+    const { card, title, tag, edit, progress, bar, values } = view;
+    const atLimit = Number(budget.remainingAmount) === 0;
+    const highlight = view.budget && savedCategory === budget.categoryId;
+    const crossed = highlight && !view.budget.exceeded && budget.exceeded;
+    const usage = Math.max(0, Math.min(100, Number(budget.usagePercentage)));
+    setBar(bar, usage / 100, highlight && !reducedMotion.matches);
+    card.classList.toggle("is-exceeded", budget.exceeded);
+    title.textContent = budget.categoryName;
+    tag.textContent = budget.exceeded ? "Vượt ngân sách" : atLimit ? "Đã dùng hết" : "Trong hạn mức";
+    tag.className = `tag ${budget.exceeded ? "exceeded" : atLimit ? "at-limit" : "within"}`;
+    edit.setAttribute("aria-label", `Sửa ngân sách ${budget.categoryName}`);
+    progress.setAttribute("aria-label", `Ngân sách ${budget.categoryName}`);
+    progress.setAttribute("aria-valuenow", usage);
+    progress.setAttribute("aria-valuetext", `Đã dùng ${percentage.format(budget.usagePercentage)}%`);
+    [budget.limitAmount, budget.spentAmount, budget.remainingAmount].forEach((amount, index) => {
+      setMoney(values[index], amount, highlight);
+    });
+    if (crossed) {
+      byId("budget-announcement").textContent = `Vượt ngân sách: ${budget.categoryName}`;
+      playMotion(tag, [
+        { opacity: 0, transform: "translateY(4px)" },
+        { opacity: 1, transform: "translateY(0)" },
+      ], 220, { delay: 180, fill: "backwards" });
+    }
+    view.budget = budget;
+    nextCards.set(budget.id, view);
+    if (card === cursor) cursor = cursor.nextElementSibling;
+    else list.insertBefore(card, cursor);
+  }
+  for (const [id, { card }] of budgetCards) {
+    if (!nextCards.has(id)) card.remove();
+  }
+  budgetCards.clear();
+  for (const [id, view] of nextCards) budgetCards.set(id, view);
+}
+
+async function loadBudgets(saved) {
   const current = ++budgetLoad;
   const period = budgetPeriod.value;
   const status = byId("budgets-state");
-  byId("budget-list").replaceChildren();
-  renderSummary(null);
+  if (period !== displayedPeriod || !monthIsValid(period)) {
+    displayedPeriod = "";
+    renderBudgets([]);
+    renderSummary(null);
+    renderCashFlow(null);
+    setNotice("cash-flow-state", "");
+    status.textContent = "Đang tải ngân sách…";
+  }
   if (!monthIsValid(period)) {
     status.textContent = "Chọn tháng để xem ngân sách.";
     setNotice("period-error", "Hãy chọn tháng ngân sách từ 01/2000 đến 12/2100.");
     return;
   }
   setNotice("period-error", "");
-  status.textContent = "Đang tải ngân sách…";
   const [year, month] = period.split("-");
-  try {
-    const budgets = await request(`budgets?${new URLSearchParams({ year, month })}`);
-    if (current !== budgetLoad) return;
-    renderSummary(budgets);
-    byId("budget-list").replaceChildren(...budgets.map(budgetCard));
-    status.textContent = budgets.length ? "" : `Chưa có ngân sách cho tháng ${month}/${year}.`;
-  } catch (error) {
-    if (current === budgetLoad && error.name !== "AbortError") status.textContent = errorMessage(error);
+  const query = new URLSearchParams({ year, month });
+  const [budgetResult, reportResult] = await Promise.allSettled([
+    request(`budgets?${query}`),
+    request(`reports/monthly-summary?${query}`),
+  ]);
+  if (current !== budgetLoad || !session) return;
+  const samePeriodSave = saved?.transactionDate.slice(0, 7) === period;
+  if (reportResult.status === "fulfilled") {
+    renderCashFlow(reportResult.value, samePeriodSave && chartRevealed && !reducedMotion.matches);
+    setNotice("cash-flow-state", "");
+  } else if (reportResult.reason.name !== "AbortError") {
+    setNotice("cash-flow-state", errorMessage(reportResult.reason));
   }
+  if (budgetResult.status === "fulfilled") {
+    const budgets = budgetResult.value;
+    renderSummary(budgets, samePeriodSave);
+    renderBudgets(budgets, samePeriodSave && saved.type === "EXPENSE" ? saved.categoryId : undefined);
+    status.textContent = budgets.length ? "" : `Chưa có ngân sách cho tháng ${month}/${year}.`;
+  } else if (budgetResult.reason.name !== "AbortError") {
+    status.textContent = errorMessage(budgetResult.reason);
+  }
+  displayedPeriod = period;
 }
 
 function transactionRow(transaction) {
   const row = element("tr");
+  row.dataset.id = transaction.id;
   const description = element("td");
   description.append(element("strong", transaction.categoryName));
   if (transaction.description) description.append(element("small", transaction.description, "transaction-note"));
@@ -357,32 +565,137 @@ function transactionRow(transaction) {
   return row;
 }
 
-async function loadTransactions(page) {
-  const current = ++transactionLoad;
+function showTransactionCount() {
+  const type = byId("transaction-filter").value;
+  const total = transactionCounts.get(type);
+  const count = byId("transaction-count");
+  const message = Number.isFinite(total) ? `${total.toLocaleString("vi-VN")} giao dịch` : "Đang đếm giao dịch…";
+  if (count.textContent !== message) count.textContent = message;
+}
+
+const pageTotal = (response, key) => response.page?.[key] ?? response[key];
+
+function updateTransactionCount(type, total) {
+  transactionCounts.set(type, total);
+  const all = transactionCounts.get("");
+  const knownType = type || (transactionCounts.has("INCOME") ? "INCOME" : "EXPENSE");
+  const knownCount = transactionCounts.get(knownType);
+  if (all >= knownCount) {
+    transactionCounts.set(knownType === "INCOME" ? "EXPENSE" : "INCOME", all - knownCount);
+  }
+  showTransactionCount();
+}
+
+async function warmTransactionCounts() {
+  const version = countVersion;
+  try {
+    const response = await request("transactions?type=INCOME&size=1&sortBy=id");
+    if (version === countVersion) updateTransactionCount("INCOME", pageTotal(response, "totalElements"));
+  } catch {
+    // The selected page still supplies an authoritative count if this prefetch fails.
+  }
+}
+
+function renderTransactionRows(transactions, animate) {
+  const list = byId("transaction-list");
+  const rows = transactions.map((transaction) => {
+    const id = String(transaction.id);
+    const previous = transactionRows.get(id);
+    const signature = JSON.stringify(transaction);
+    const row = previous?.signature === signature ? previous.row : transactionRow(transaction);
+    transactionRows.delete(id);
+    transactionRows.set(id, { row, signature });
+    return row;
+  });
+  while (transactionRows.size > 60) transactionRows.delete(transactionRows.keys().next().value);
+
+  const previousRows = [...list.children];
+  const wanted = new Set(rows);
+  if (previousRows.length === rows.length && rows.every((row, index) => row === previousRows[index])) return;
+  const previousTop = new Map();
+  const bounds = animate && !reducedMotion.matches && previousRows.length && rows.length
+    ? list.getBoundingClientRect() : null;
+  const inView = bounds && bounds.bottom > 0 && bounds.top < innerHeight;
+  if (inView) {
+    for (const row of previousRows) {
+      if (!wanted.has(row)) continue;
+      previousTop.set(row, row.getBoundingClientRect().top);
+    }
+  }
+
+  for (const row of previousRows) {
+    if (previousTop.has(row) || !wanted.has(row)) motions.get(row)?.cancel();
+    if (!wanted.has(row)) row.remove();
+  }
+  let cursor = list.firstElementChild;
+  for (const row of rows) {
+    if (row === cursor) cursor = cursor.nextElementSibling;
+    else list.insertBefore(row, cursor);
+  }
+  if (!inView) return;
+  const changes = [];
+  for (const row of rows) {
+    if (row.dataset.id === pendingSavedId) continue;
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom <= 0 || rect.top >= innerHeight) continue;
+    const top = previousTop.get(row);
+    const delta = top == null ? null : top - rect.top;
+    if (delta == null || Math.abs(delta) >= 1) changes.push([row, delta]);
+    if (changes.length === 8) break;
+  }
+  for (const [row, delta] of changes) {
+    if (delta == null) enter(row, 200);
+    else {
+      const travel = Math.max(-120, Math.min(120, delta));
+      playMotion(row, [{ transform: `translateY(${travel}px)` }, { transform: "translateY(0)" }], 220);
+    }
+  }
+}
+
+async function loadTransactions(page, animate = false) {
+  transactionRequest?.abort();
+  const current = new AbortController();
+  transactionRequest = current;
   const status = byId("transactions-state");
   const previous = byId("previous-page");
   const next = byId("next-page");
-  previous.disabled = true;
-  next.disabled = true;
-  byId("transaction-table").hidden = true;
-  byId("transaction-pages").hidden = true;
-  status.textContent = "Đang tải giao dịch…";
-  const query = new URLSearchParams({ page, size: 10, sortBy: "id", sortDir: "desc" });
+  const table = byId("transaction-table");
+  const type = byId("transaction-filter").value;
+  const [sortBy, sortDir] = byId("transaction-sort").value.split("-");
+  const query = new URLSearchParams({ page, size: 10, sortBy, sortDir });
+  if (type) query.set("type", type);
+  showTransactionCount();
+  table.setAttribute("aria-busy", "true");
+  if (table.hidden) status.textContent = "Đang tải giao dịch…";
   try {
-    const response = await request(`transactions?${query}`);
-    if (current !== transactionLoad) return;
-    const totalPages = response.page?.totalPages ?? response.totalPages;
+    const response = await request(`transactions?${query}`, { signal: current.signal });
+    if (current.signal.aborted) return;
+    const totalPages = pageTotal(response, "totalPages");
+    updateTransactionCount(type, pageTotal(response, "totalElements"));
     transactionPage = page;
-    const rows = response.content.map(transactionRow);
-    byId("transaction-list").replaceChildren(...rows);
-    byId("transaction-table").hidden = !rows.length;
+    renderTransactionRows(response.content, animate);
+    const hasRows = response.content.length > 0;
+    table.hidden = !hasRows;
     byId("transaction-pages").hidden = !(totalPages > 1);
     byId("page-label").textContent = `Trang ${page + 1} / ${totalPages}`;
-    previous.disabled = page <= 0;
-    next.disabled = page + 1 >= totalPages;
-    status.textContent = rows.length ? "" : "Chưa có giao dịch nào.";
+    previous.setAttribute("aria-disabled", page <= 0);
+    next.setAttribute("aria-disabled", page + 1 >= totalPages);
+    status.textContent = hasRows ? "" : "Không có giao dịch phù hợp.";
+    if (savedRow && !savedRow.isConnected) {
+      savedRowReveal.disconnect();
+      savedRow = null;
+    }
+    const newRow = transactionRows.get(pendingSavedId)?.row;
+    if (newRow?.isConnected) {
+      savedRowReveal.disconnect();
+      savedRow = newRow;
+      pendingSavedId = null;
+      if (!reducedMotion.matches) savedRowReveal.observe(savedRow);
+    }
   } catch (error) {
-    if (current === transactionLoad && error.name !== "AbortError") status.textContent = errorMessage(error);
+    if (!current.signal.aborted && error.name !== "AbortError") status.textContent = errorMessage(error);
+  } finally {
+    if (current === transactionRequest) table.removeAttribute("aria-busy");
   }
 }
 
@@ -421,10 +734,29 @@ transactionForm.elements.type.addEventListener("change", () => {
 document.querySelectorAll("[data-close]").forEach((button) => {
   button.addEventListener("click", () => button.closest("dialog").close());
 });
-budgetPeriod.addEventListener("change", loadBudgets);
-byId("previous-page").addEventListener("click", () => loadTransactions(transactionPage - 1));
-byId("next-page").addEventListener("click", () => loadTransactions(transactionPage + 1));
-window.addEventListener("hashchange", updateNavigation);
+budgetPeriod.addEventListener("change", () => loadBudgets());
+for (const id of ["transaction-filter", "transaction-sort"]) {
+  byId(id).addEventListener("change", () => loadTransactions(0, true));
+}
+for (const [id, delta] of [["previous-page", -1], ["next-page", 1]]) {
+  byId(id).addEventListener("click", (event) => {
+    if (event.currentTarget.getAttribute("aria-disabled") === "true" ||
+        byId("transaction-table").hasAttribute("aria-busy")) return;
+    loadTransactions(transactionPage + delta);
+  });
+}
+window.addEventListener("hashchange", () => updateNavigation(true));
+workspace.querySelectorAll(".sidebar a").forEach((link) => {
+  link.addEventListener("click", (event) => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    if (link.hash === location.hash) updateNavigation(true);
+  });
+});
+document.addEventListener("click", (event) => {
+  const button = event.target.closest("button");
+  if (!button || event.detail !== 0 || button.getAttribute("aria-disabled") === "true") return;
+  playMotion(button, [{ transform: "scale(.97)" }, { transform: "none" }], 140);
+}, { capture: true });
 updateNavigation();
 
 bindForm(registerForm, async ({ fullName, email, password }) => {
@@ -465,15 +797,28 @@ bindForm(budgetForm, async ({ categoryId, period, amount }) => {
 
 bindForm(transactionForm, async ({ type, categoryId, amount, transactionDate, description }) => {
   const body = { type, categoryId: Number(categoryId), amount: parseAmount(amount), transactionDate, description: description.trim() || null };
-  await request("transactions", { method: "POST", body });
+  const saved = await request("transactions", { method: "POST", body });
+  countVersion++;
+  for (const key of ["", saved.type]) {
+    const total = transactionCounts.get(key);
+    if (Number.isFinite(total)) transactionCounts.set(key, total + 1);
+  }
+  pendingSavedId = String(saved.id);
+  savedRowReveal.disconnect();
+  if (savedRow) motions.get(savedRow)?.cancel();
+  savedRow = null;
   byId("transaction-dialog").close();
+  byId("budget-announcement").textContent = "";
   setNotice("dashboard-notice", "Đã lưu giao dịch.");
-  await Promise.all([loadTransactions(0), loadBudgets()]);
-});
+  enter(byId("dashboard-notice"), 240);
+  loadTransactions(0, true);
+  loadBudgets(saved);
+  if (!transactionCounts.has("INCOME")) warmTransactionCounts();
+}, byId("transaction-pending"));
 
 try {
   const saved = JSON.parse(sessionStorage.getItem(sessionKey));
-  if (typeof saved?.token === "string" && saved.user?.email) signIn(saved);
+  if (typeof saved?.token === "string" && saved.user?.email) signIn(saved, true);
 } catch {
   sessionStorage.removeItem(sessionKey);
 }
